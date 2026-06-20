@@ -51,4 +51,3 @@ jobs:
         run: |
           echo "Full OIDC token (decode at jwt.io):"
           echo "${{ steps.oidc.outputs.OIDC_TOKEN }}"
-trigger
